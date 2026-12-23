@@ -266,6 +266,7 @@ Each module must maintain the following invariants:
 ### Known Pitfalls
 
 - **fs-verity is irreversible**: Once enabled, a file cannot be modified. Test the flow against temporary files first, then apply to real targets.
+- **Never hold `proxyMutex_` across IPC** (in `LocalCodeSignClient`): the proxy IPCs are `TF_SYNC` with no wait-time bound, so a hung/frozen SA 3507 would otherwise pin the lock and block the death recipient plus every code-sign caller in the process. Copy the proxy `sptr` under the lock, release it, then call. In `StartSA`, `LoadSystemAbility` (samgr IPC) also runs before the lock is taken.
 - **PAC is arm64-only**: The `pacga` instruction is not available on x86 or emulators. JIT code signing code must be guarded by the `jit_code_sign_enable` flag.
 - **ELF Block v1 vs v2**: v2 is only compiled when `code_signature_support_binary_enable=true`. When modifying parsing logic, verify both flag combinations.
 - **FFI repr(C) layout**: Struct layout across the Rust ↔ C++ FFI boundary must use `repr(C)`. Adding new fields must not break existing offsets.

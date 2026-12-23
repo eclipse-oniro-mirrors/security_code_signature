@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2023-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -14,10 +14,14 @@
  */
 
 #include <cstdlib>
+#include <cstring>
 #include <fcntl.h>
 #include <gtest/gtest.h>
 #include <gtest/hwext/gtest-multithread.h>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "access_token_setter.h"
 #include "byte_buffer.h"
@@ -42,6 +46,7 @@ static const std::string ORIGIN_AN_FILE = AN_BASE_PATH + "demo.an";
 static const std::string DEMO_WITHOWNER_ID = AN_BASE_PATH + "demoWithownerID.an";
 
 static const char *VALID_CALLER = "compiler_service";
+static const char *CERT_CALLER = "key_enable";
 
 uint64_t GetFileSize(int32_t fd)
 {
@@ -149,6 +154,110 @@ HWMTEST_F(MultiThreadLocalSignTest, MultiThreadLocalSignTest_0001, TestSize.Leve
 HWMTEST_F(MultiThreadLocalSignTest, MultiThreadLocalSignTest_0002, TestSize.Level1, MULTI_THREAD_NUM)
 {
     LocalCodeSignAndEnforceWithOwnerID();
+}
+
+void LocalCodeSignInitCertConcurrent()
+{
+    ByteBuffer cert;
+    uint64_t selfTokenId = GetSelfTokenID();
+    EXPECT_TRUE(MockTokenId(CERT_CALLER));
+    int ret = LocalCodeSignKit::InitLocalCertificate(cert);
+    EXPECT_EQ(0, SetSelfTokenID(selfTokenId));
+    EXPECT_EQ(ret, CS_SUCCESS);
+    EXPECT_GT(cert.GetSize(), 0U);
+}
+
+/**
+ * @tc.name: MultiThreadLocalSignTest_0003
+ * @tc.desc: init local certificate concurrently. The SA-side challenge handshake must
+ *           stay atomic (keyMutex_); an interleaved handshake yields CS_ERR_VERIFY_CERT
+ *           since each thread's leaf cert embeds its own random challenge.
+ * @tc.type: Func
+ * @tc.require:
+ */
+HWMTEST_F(MultiThreadLocalSignTest, MultiThreadLocalSignTest_0003, TestSize.Level1, MULTI_THREAD_NUM)
+{
+    LocalCodeSignInitCertConcurrent();
+}
+
+/**
+ * @tc.name: MultiThreadLocalSignTest_0004
+ * @tc.desc: concurrent InitLocalCertificate must give each thread its own challenge-
+ *           embedded cert; identical certs mean a stale cert was shared across threads.
+ * @tc.type: Func
+ * @tc.require:
+ */
+HWTEST_F(MultiThreadLocalSignTest, MultiThreadLocalSignTest_0004, TestSize.Level1)
+{
+    std::mutex certsMutex;
+    std::vector<ByteBuffer> certs;
+    std::vector<std::thread> workers;
+    for (uint32_t i = 0; i < MULTI_THREAD_NUM; i++) {
+        workers.emplace_back([&certs, &certsMutex]() {
+            ByteBuffer cert;
+            uint64_t selfTokenId = GetSelfTokenID();
+            EXPECT_TRUE(MockTokenId(CERT_CALLER));
+            int ret = LocalCodeSignKit::InitLocalCertificate(cert);
+            EXPECT_EQ(0, SetSelfTokenID(selfTokenId));
+            EXPECT_EQ(ret, CS_SUCCESS);
+            if (ret != CS_SUCCESS) {
+                return;
+            }
+            std::lock_guard<std::mutex> lock(certsMutex);
+            certs.push_back(cert);
+        });
+    }
+    for (auto &worker : workers) {
+        worker.join();
+    }
+    ASSERT_EQ(certs.size(), MULTI_THREAD_NUM);
+    for (size_t i = 0; i < certs.size(); i++) {
+        EXPECT_GT(certs[i].GetSize(), 0U);
+        for (size_t j = i + 1; j < certs.size(); j++) {
+            bool same = certs[i].GetSize() == certs[j].GetSize() &&
+                memcmp(certs[i].GetBuffer(), certs[j].GetBuffer(), certs[i].GetSize()) == 0;
+            EXPECT_FALSE(same) << "thread " << i << " and thread " << j
+                << " got the same certificate";
+        }
+    }
+}
+
+/**
+ * @tc.name: MultiThreadLocalSignTest_0005
+ * @tc.desc: mixed-caller concurrency: half the threads InitLocalCertificate (key_enable)
+ *           and half SignLocalCode (compiler_service) at once, the single-process analog
+ *           of the cross-process overlap; SA-side keyMutex_ must serialize the load.
+ * @tc.type: Func
+ * @tc.require:
+ */
+HWTEST_F(MultiThreadLocalSignTest, MultiThreadLocalSignTest_0005, TestSize.Level1)
+{
+    std::vector<std::thread> workers;
+    for (uint32_t i = 0; i < MULTI_THREAD_NUM; i++) {
+        bool isInit = (i % 2 == 0); // half InitLocalCertificate, half SignLocalCode
+        workers.emplace_back([isInit]() {
+            uint64_t selfTokenId = GetSelfTokenID();
+            int ret;
+            if (isInit) {
+                EXPECT_TRUE(MockTokenId(CERT_CALLER));
+                ByteBuffer cert;
+                ret = LocalCodeSignKit::InitLocalCertificate(cert);
+                EXPECT_EQ(0, SetSelfTokenID(selfTokenId));
+                EXPECT_EQ(ret, CS_SUCCESS);
+                EXPECT_GT(cert.GetSize(), 0U);
+            } else {
+                EXPECT_TRUE(MockTokenId(VALID_CALLER));
+                ByteBuffer sig;
+                ret = LocalCodeSignKit::SignLocalCode(ORIGIN_AN_FILE, sig);
+                EXPECT_EQ(0, SetSelfTokenID(selfTokenId));
+                EXPECT_EQ(ret, CS_SUCCESS);
+                EXPECT_GT(sig.GetSize(), 0U);
+            }
+        });
+    }
+    for (auto &worker : workers) {
+        worker.join();
+    }
 }
 } // namespace CodeSign
 } // namespace Security
