@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023-2024 Huawei Device Co., Ltd.
+ * Copyright (c) 2023-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -57,7 +57,6 @@ void LocalCodeSignClient::LocalCodeSignSvrRecipient::OnRemoteDied(const wptr<IRe
 
 int32_t LocalCodeSignClient::StartSA()
 {
-    std::unique_lock<std::mutex> lock(proxyMutex_);
     LOG_DEBUG("Start LocalCodeSignService");
     sptr<ISystemAbilityManager> samgr = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
     if (samgr == nullptr) {
@@ -68,6 +67,7 @@ int32_t LocalCodeSignClient::StartSA()
     if (loadCallback == nullptr) {
         return CS_ERR_MEMORY;
     }
+    // Keep the samgr IPC out of proxyMutex_: a slow call would block the death recipient.
     int32_t ret = samgr->LoadSystemAbility(LOCAL_CODE_SIGN_SA_ID, loadCallback);
     if (ret != ERR_OK) {
         LOG_ERROR("Load systemAbility failed, systemAbilityId:%{public}d ret code:%{public}d",
@@ -75,6 +75,7 @@ int32_t LocalCodeSignClient::StartSA()
         return CS_ERR_SA_LOAD_FAILED;
     }
     LOG_INFO("To load system ability.");
+    std::unique_lock<std::mutex> lock(proxyMutex_);
     auto waitStatus = proxyConVar_.wait_for(lock, std::chrono::milliseconds(LOAD_SA_TIMEOUT_MS),
         [this]() { return localCodeSignProxy_ != nullptr; });
     if (!waitStatus) {
@@ -101,7 +102,8 @@ void LocalCodeSignClient::FinishStartSA(const sptr<IRemoteObject> &remoteObject)
         LOG_ERROR("Get code sign proxy failed.");
         return;
     }
-    proxyConVar_.notify_one();
+    // notify_all: several concurrent callers may be waiting for one load
+    proxyConVar_.notify_all();
 }
 
 void LocalCodeSignClient::FailStartSA()
@@ -142,8 +144,13 @@ int32_t LocalCodeSignClient::InitLocalCertificate(ByteBuffer &cert)
 {
     LOG_DEBUG("InitLocalCertificate called");
     CheckLocalCodeSignProxy();
-    std::lock_guard<std::mutex> lock(proxyMutex_);
-    if (localCodeSignProxy_ == nullptr) {
+    // Copy the proxy under the lock, then run the unbounded TF_SYNC IPC outside it.
+    sptr<LocalCodeSignInterface> proxy;
+    {
+        std::lock_guard<std::mutex> lock(proxyMutex_);
+        proxy = localCodeSignProxy_;
+    }
+    if (proxy == nullptr) {
         return CS_ERR_SA_GET_PROXY;
     }
     ByteBuffer certChainBuffer;
@@ -152,7 +159,7 @@ int32_t LocalCodeSignClient::InitLocalCertificate(ByteBuffer &cert)
         LOG_ERROR("GetRandomChallenge failed");
         return CS_ERR_GENERATE_CHALLENGE;
     }
-    int32_t ret = localCodeSignProxy_->InitLocalCertificate(*challenge, certChainBuffer);
+    int32_t ret = proxy->InitLocalCertificate(*challenge, certChainBuffer);
     if (ret != CS_SUCCESS) {
         LOG_ERROR("InitLocalCertificate err, error code = %{public}d", ret);
         return ret;
@@ -168,11 +175,15 @@ int32_t LocalCodeSignClient::SignLocalCode(const std::string &ownerID, const std
 {
     LOG_DEBUG("SignLocalCode called");
     CheckLocalCodeSignProxy();
-    std::lock_guard<std::mutex> lock(proxyMutex_);
-    if (localCodeSignProxy_ == nullptr) {
+    sptr<LocalCodeSignInterface> proxy;
+    {
+        std::lock_guard<std::mutex> lock(proxyMutex_);
+        proxy = localCodeSignProxy_;
+    }
+    if (proxy == nullptr) {
         return CS_ERR_SA_GET_PROXY;
     }
-    int32_t ret = localCodeSignProxy_->SignLocalCode(ownerID, path, signature);
+    int32_t ret = proxy->SignLocalCode(ownerID, path, signature);
     if (ret != CS_SUCCESS) {
         LOG_ERROR("SignLocalCode err, error code = %{public}d", ret);
         return ret;
@@ -185,11 +196,15 @@ int32_t LocalCodeSignClient::SignLocalCodeByFd(const std::string &ownerID, int32
 {
     LOG_DEBUG("SignLocalCodeByFd called");
     CheckLocalCodeSignProxy();
-    std::lock_guard<std::mutex> lock(proxyMutex_);
-    if (localCodeSignProxy_ == nullptr) {
+    sptr<LocalCodeSignInterface> proxy;
+    {
+        std::lock_guard<std::mutex> lock(proxyMutex_);
+        proxy = localCodeSignProxy_;
+    }
+    if (proxy == nullptr) {
         return CS_ERR_SA_GET_PROXY;
     }
-    int32_t ret = localCodeSignProxy_->SignLocalCodeByFd(ownerID, fd, signature);
+    int32_t ret = proxy->SignLocalCodeByFd(ownerID, fd, signature);
     if (ret != CS_SUCCESS) {
         LOG_ERROR("SignLocalCodeByFd err, error code = %{public}d", ret);
         return ret;

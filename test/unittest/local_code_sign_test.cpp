@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2023-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -26,7 +26,9 @@
 #include "code_sign_attr_utils.h"
 #include "code_sign_test_common.h"
 #include "code_sign_utils.h"
+#define private public
 #include "local_code_sign_client.h"
+#undef private
 #include "local_code_sign_kit.h"
 #include "local_code_sign_load_callback.h"
 #include "local_key_helper.h"
@@ -520,6 +522,68 @@ HWTEST_F(LocalCodeSignTest, LocalCodeSignTest_0025, TestSize.Level0)
     int ret = LocalCodeSignKit::SignLocalCodeByFd(ownerID, fd, sig);
     close(fd);
     EXPECT_EQ(0, SetSelfTokenID(selfTokenId));
+    EXPECT_EQ(ret, CS_SUCCESS);
+}
+
+/**
+ * @tc.name: LocalCodeSignTest_0026
+ * @tc.desc: after a simulated SA death, the next sign must transparently re-acquire
+ *           the proxy (CheckLocalCodeSignProxy install path) and succeed
+ * @tc.type: Func
+ * @tc.require:
+ */
+HWTEST_F(LocalCodeSignTest, LocalCodeSignTest_0026, TestSize.Level0)
+{
+    if (GetEnforceFileResult() != CS_SUCCESS) {
+        GTEST_SKIP() << "Local signing key not provisioned, skipping reconnect test";
+    }
+    // Direct client calls + memfd: this binary compiles its own LocalCodeSignClient
+    // instance (the Kit holds another), so the assertions below observe the injected
+    // object — see the dual-singleton note in the trigger test file.
+    static const char signData[] = "reconnect test data for local code signing";
+    auto openMemFd = []() -> int {
+        int fd = memfd_create("test_reconnect_sign", MFD_ALLOW_SEALING);
+        if (fd >= 0) {
+            if (write(fd, signData, sizeof(signData)) != static_cast<ssize_t>(sizeof(signData))) {
+                close(fd);
+                return -1;
+            }
+            (void)lseek(fd, 0, SEEK_SET);
+        }
+        return fd;
+    };
+    LocalCodeSignClient *client = GetLocalCodeSignClient();
+    ASSERT_NE(client, nullptr);
+
+    // 1. sign once so the proxy is installed (blocks the null-proxy early-return path)
+    int fd = openMemFd();
+    ASSERT_GE(fd, 0);
+    ByteBuffer firstSig;
+    uint64_t selfTokenId = GetSelfTokenID();
+    EXPECT_TRUE(MockTokenId("compiler_service"));
+    int ret = client->SignLocalCodeByFd("", fd, firstSig);
+    EXPECT_EQ(0, SetSelfTokenID(selfTokenId));
+    ASSERT_EQ(ret, CS_SUCCESS);
+
+    sptr<ISystemAbilityManager> systemAbilityManager =
+        SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
+    ASSERT_NE(systemAbilityManager, nullptr);
+    sptr<IRemoteObject> remoteObject =
+        systemAbilityManager->GetSystemAbility(LOCAL_CODE_SIGN_SA_ID);
+    // 2. live remote: the callback cannot early-return on promote failure
+    ASSERT_NE(remoteObject, nullptr);
+    client->OnRemoteLocalCodeSignSvrDied(remoteObject);
+    // 3. the callback must really have cleared the proxy, or the test passes trivially
+    EXPECT_EQ(client->localCodeSignProxy_.GetRefPtr(), nullptr);
+
+    // 4. next sign must transparently re-acquire the proxy and succeed
+    ByteBuffer sig;
+    (void)lseek(fd, 0, SEEK_SET);
+    selfTokenId = GetSelfTokenID();
+    EXPECT_TRUE(MockTokenId("compiler_service"));
+    ret = client->SignLocalCodeByFd("", fd, sig);
+    EXPECT_EQ(0, SetSelfTokenID(selfTokenId));
+    close(fd);
     EXPECT_EQ(ret, CS_SUCCESS);
 }
 } // namespace CodeSign

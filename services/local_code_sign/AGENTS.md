@@ -172,6 +172,7 @@ The following require human confirmation before changes.
 - **Every signing operation** must use a valid HUKS key handle. Do not fall back to software signing.
 - **Owner ID validation** must enforce `MAX_OWNER_ID_LEN` (32 bytes). Empty owner ID is valid but produces `CS_ERR_NO_OWNER_ID`.
 - **Error logging** must use `LOG_ERROR` before returning, with `%{public}` specifier for security (never log raw certificate data).
+- **Request serialization**: `InitLocalCertificate` / `SignLocalCode` / `SignLocalCodeByFd` in `LocalCodeSignService` must hold `keyMutex_` for the whole request. `LocalSignKey` is a process-wide singleton whose challenge handshake (`SetChallenge` → `InitKey` → `GetFormattedCertChain`) and lazy `cert_`/`certChain_` init are not internally atomic; concurrent IPC threads would race without it. `keyMutex_` must never be nested with `unloadMutex_`.
 
 ### Known Pitfalls
 
@@ -179,6 +180,7 @@ The following require human confirmation before changes.
 - **HUKS three-stage flow**: `HksInit()` → `HksUpdate()` → `HksFinish()` must be completed in order. Skipping stages or reordering causes signing failures.
 - **Challenge-response**: `SetChallenge()` must be called before `InitLocalCertificate()`. Forgetting this breaks the handshake protocol.
 - **fs-verity integration**: Use `FsverityUtilsHelper::GetInstance().GenerateFormattedDigest()` for file digests. The default hash algorithm is SHA256.
+- **Delayed unload task lifetime**: the task posted by `DelayUnloadTask()` runs up to 180s later on `unloadHandler_`; it must **not** capture `this` (it only talks to samgr). Capturing the service pointer creates an implicit lifetime dependency on the `DelayedSingleton` destruction order.
 
 ---
 

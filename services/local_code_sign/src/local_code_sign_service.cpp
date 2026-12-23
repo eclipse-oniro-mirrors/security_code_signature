@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023-2024 Huawei Device Co., Ltd.
+ * Copyright (c) 2023-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -82,7 +82,8 @@ bool LocalCodeSignService::Init()
 void LocalCodeSignService::DelayUnloadTask()
 {
     std::lock_guard<std::mutex> lock(unloadMutex_);
-    auto task = [this]() {
+    // Runs up to DELAY_TIME later: capture nothing, it must not depend on this lifetime.
+    auto task = []() {
         sptr<ISystemAbilityManager> samgr = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
         if (samgr == nullptr) {
             LOG_ERROR("Get system ability mgr failed.");
@@ -113,6 +114,7 @@ void LocalCodeSignService::OnStop()
 
 int32_t LocalCodeSignService::InitLocalCertificate(const ByteBuffer &challenge, ByteBuffer &certChainData)
 {
+    std::lock_guard<std::mutex> keyLock(keyMutex_);
     LocalSignKey &key = LocalSignKey::GetInstance();
     key.SetChallenge(challenge);
     if (!key.InitKey()) {
@@ -125,6 +127,7 @@ int32_t LocalCodeSignService::InitLocalCertificate(const ByteBuffer &challenge, 
 int32_t LocalCodeSignService::SignLocalCode(const std::string &ownerID, const std::string &filePath,
                                             ByteBuffer &signature)
 {
+    std::lock_guard<std::mutex> keyLock(keyMutex_);
     if (ownerID.length() > MAX_OWNER_ID_LEN) {
         LOG_ERROR("ownerID len %{public}zu should not exceed %{public}u", ownerID.length(), MAX_OWNER_ID_LEN);
         return CS_ERR_INVALID_OWNER_ID;
@@ -149,6 +152,7 @@ int32_t LocalCodeSignService::SignLocalCode(const std::string &ownerID, const st
 
 int32_t LocalCodeSignService::SignLocalCodeByFd(const std::string &ownerID, int32_t fd, ByteBuffer &signature)
 {
+    std::lock_guard<std::mutex> keyLock(keyMutex_);
     if (ownerID.length() > MAX_OWNER_ID_LEN) {
         LOG_ERROR("ownerID len %{public}zu should not exceed %{public}u", ownerID.length(), MAX_OWNER_ID_LEN);
         return CS_ERR_INVALID_OWNER_ID;
