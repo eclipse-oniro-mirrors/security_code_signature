@@ -543,3 +543,126 @@ mod enterprise_resign_cert_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod file_utils_persistence_tests {
+    use key_enable::file_utils::{
+        create_file_path, delete_file_path, load_bytes_from_file, sync_parent_dir,
+        write_bytes_to_file,
+    };
+    use std::path::Path;
+
+    const FILE_UTILS_TEST_BASE: &str = "/data/test/tmp/file_utils_test";
+
+    fn prep_subdir(sub: &str) -> String {
+        let dir = format!("{}/{}", FILE_UTILS_TEST_BASE, sub);
+        // remove leftovers of previous runs; ignore error when absent
+        let _ = delete_file_path(&dir);
+        dir
+    }
+
+    #[test]
+    fn test_write_bytes_to_file_roundtrip() {
+        let dir = prep_subdir("roundtrip");
+        assert!(create_file_path(&dir).is_ok());
+        let file_path = format!("{}/profile.p7b", dir);
+        let data: Vec<u8> = vec![0x30, 0x82, 0x01, 0x02, 0xff, 0x00, 0xab];
+        assert!(write_bytes_to_file(&file_path, &data).is_ok());
+        let mut read_back = Vec::new();
+        assert!(load_bytes_from_file(&file_path, &mut read_back).is_ok());
+        assert_eq!(read_back, data);
+    }
+
+    #[test]
+    fn test_write_bytes_to_file_rewrite_truncates() {
+        let dir = prep_subdir("rewrite");
+        assert!(create_file_path(&dir).is_ok());
+        let file_path = format!("{}/profile.p7b", dir);
+        let first: Vec<u8> = vec![1u8; 1024];
+        assert!(write_bytes_to_file(&file_path, &first).is_ok());
+        let second: Vec<u8> = vec![2u8; 16];
+        assert!(write_bytes_to_file(&file_path, &second).is_ok());
+        let mut read_back = Vec::new();
+        assert!(load_bytes_from_file(&file_path, &mut read_back).is_ok());
+        assert_eq!(read_back, second);
+        assert_eq!(read_back.len(), 16);
+    }
+
+    #[test]
+    fn test_write_bytes_to_file_missing_dir_fails() {
+        // File::create does not create parent directories
+        let file_path = format!("{}/missing_dir/profile.p7b", FILE_UTILS_TEST_BASE);
+        assert!(write_bytes_to_file(&file_path, &[1, 2, 3]).is_err());
+    }
+
+    #[test]
+    fn test_create_file_path_nested() {
+        let dir = prep_subdir("nested/a/b/c");
+        assert!(create_file_path(&dir).is_ok());
+        assert!(Path::new(&dir).is_dir());
+    }
+
+    #[test]
+    fn test_create_file_path_idempotent() {
+        let dir = prep_subdir("idempotent");
+        assert!(create_file_path(&dir).is_ok());
+        // re-call on existing directory must succeed (fsync on clean directory is a no-op)
+        assert!(create_file_path(&dir).is_ok());
+        assert!(Path::new(&dir).is_dir());
+    }
+
+    #[test]
+    fn test_create_file_path_under_file_fails() {
+        let dir = prep_subdir("blocker");
+        assert!(create_file_path(&dir).is_ok());
+        let file_path = format!("{}/blocker_file", dir);
+        assert!(write_bytes_to_file(&file_path, &[1]).is_ok());
+        let under_file = format!("{}/sub", file_path);
+        assert!(create_file_path(&under_file).is_err());
+    }
+
+    #[test]
+    fn test_enable_key_persist_sequence() {
+        // mirrors enable_key_in_profile_internal order:
+        // create bundle dir -> write profile.p7b -> reload for parsing -> remove bundle
+        let dir = prep_subdir("enable_key/com.example.app");
+        assert!(create_file_path(&dir).is_ok());
+        let file_path = format!("{}/profile.p7b", dir);
+        let profile: Vec<u8> = vec![0x30, 0x82, 0x02, 0x10, 0x2a];
+        assert!(write_bytes_to_file(&file_path, &profile).is_ok());
+        let mut read_back = Vec::new();
+        assert!(load_bytes_from_file(&file_path, &mut read_back).is_ok());
+        assert_eq!(read_back, profile);
+        assert!(delete_file_path(&dir).is_ok());
+        assert!(!Path::new(&dir).exists());
+    }
+
+    #[test]
+    fn test_delete_file_path() {
+        let dir = prep_subdir("delete");
+        assert!(create_file_path(&dir).is_ok());
+        assert!(delete_file_path(&dir).is_ok());
+        assert!(!Path::new(&dir).exists());
+        // deleting a non-existent path fails
+        assert!(delete_file_path(&dir).is_err());
+    }
+
+    #[test]
+    fn test_sync_parent_dir_succeeds() {
+        let dir = prep_subdir("sync_parent");
+        assert!(create_file_path(&dir).is_ok());
+        assert!(sync_parent_dir(&format!("{}/f", dir)).is_ok());
+    }
+
+    #[test]
+    fn test_sync_parent_dir_relative_name_skips() {
+        // single-component name: empty parent is filtered out, no I/O, returns Ok
+        assert!(sync_parent_dir("profile.p7b").is_ok());
+    }
+
+    #[test]
+    fn test_sync_parent_dir_missing_parent_fails() {
+        let path = format!("{}/no_such_dir/f", FILE_UTILS_TEST_BASE);
+        assert!(sync_parent_dir(&path).is_err());
+    }
+}

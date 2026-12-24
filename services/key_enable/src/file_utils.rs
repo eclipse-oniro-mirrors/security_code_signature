@@ -52,17 +52,26 @@ pub fn change_default_mode_directory(path_file: &str) -> Result<(), CodeSignFile
 pub fn fmt_store_path(prefix: &str, tail: &str) -> String {
     format!("{}/{}", prefix, tail)
 }
+/// fsync the parent directory of the path to persist its directory entry
+pub fn sync_parent_dir(path: &str) -> Result<(), std::io::Error> {
+    if let Some(parent) = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) {
+        File::open(parent)?.sync_all()?;
+    }
+    Ok(())
+}
 /// create file path with path name
 pub fn create_file_path(path_name: &str) -> Result<(), std::io::Error> {
     let path = Path::new(path_name);
     create_dir_all(path)?;
-    Ok(())
+    File::open(path)?.sync_all()?;
+    sync_parent_dir(path_name)
 }
 /// write file buffer to disk
 pub fn write_bytes_to_file(filename: &str, data: &[u8]) -> Result<(), std::io::Error> {
     let mut file = File::create(filename)?;
     file.write_all(data)?;
-    Ok(())
+    file.sync_all()?;
+    sync_parent_dir(filename)
 }
 /// loads file buffer from disk
 pub fn load_bytes_from_file(filename: &str, buffer: &mut Vec<u8>) -> Result<(), std::io::Error> {
@@ -77,5 +86,5 @@ pub fn file_exists(file_path: &str) -> bool {
 /// delete file path
 pub fn delete_file_path(file_path: &str) -> Result<(), std::io::Error> {
     remove_dir_all(file_path)?;
-    Ok(())
+    sync_parent_dir(file_path)
 }
