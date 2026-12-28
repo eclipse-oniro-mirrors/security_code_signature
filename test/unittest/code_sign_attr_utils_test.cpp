@@ -165,6 +165,74 @@ HWTEST_F(CodeSignAttrUtilsTest, CodeSignAttrUtilsTest_0004, TestSize.Level0)
         EXPECT_EQ(CallInitXpm(initParam), CS_SUCCESS);
     }
 }
+
+/**
+ * @tc.name: CodeSignAttrUtilsTest_0005
+ * @tc.desc: test InitXpm wrapper forwards parameters to InitXpmWithParam correctly
+ * @tc.type: Func
+ * @tc.require: IAHWOP
+ */
+HWTEST_F(CodeSignAttrUtilsTest, CodeSignAttrUtilsTest_0005, TestSize.Level0)
+{
+    // both enableJitFort values are accepted
+    EXPECT_EQ(InitXpm(0, PROCESS_OWNERID_APP, "test", "20", "none"), CS_SUCCESS);
+    EXPECT_EQ(InitXpm(1, PROCESS_OWNERID_APP, "test", "20", "none"), CS_SUCCESS);
+    // unset id type skips the owner id setting path
+    EXPECT_EQ(InitXpm(0, PROCESS_OWNERID_UNINIT, nullptr, nullptr, nullptr), CS_SUCCESS);
+    // null optional strings are accepted
+    EXPECT_EQ(InitXpm(1, PROCESS_OWNERID_APP, nullptr, nullptr, nullptr), CS_SUCCESS);
+    EXPECT_EQ(InitXpm(1, PROCESS_OWNERID_APP, nullptr, "20", nullptr), CS_SUCCESS);
+    // appSignType is forwarded, including the enterprise resign tag
+    EXPECT_EQ(InitXpm(0, PROCESS_OWNERID_APP, "test", "20", "enterpriseReSign"), CS_SUCCESS);
+}
+
+/**
+ * @tc.name: CodeSignAttrUtilsTest_0006
+ * @tc.desc: test InitXpm wrapper with invalid params should fail
+ * @tc.type: Func
+ * @tc.require: IAHWOP
+ */
+HWTEST_F(CodeSignAttrUtilsTest, CodeSignAttrUtilsTest_0006, TestSize.Level0)
+{
+    // invalid ownerid type
+    EXPECT_EQ(InitXpm(0, PROCESS_OWNERID_MAX, "test", "20", "none"), CS_ERR_PARAM_INVALID);
+    // invalid ownerid value
+    char ownerid[MAX_OWNERID_LEN + 1] = { 0 };
+    (void)memset_s(ownerid, MAX_OWNERID_LEN + 1, 'a', MAX_OWNERID_LEN + 1);
+    EXPECT_EQ(InitXpm(0, PROCESS_OWNERID_APP, ownerid, "20", "none"), CS_ERR_MEMORY);
+}
+
+/**
+ * @tc.name: CodeSignAttrUtilsTest_0007
+ * @tc.desc: test SetXpmOwnerId with valid params should success
+ * @tc.type: Func
+ * @tc.require: IAHWOP
+ */
+HWTEST_F(CodeSignAttrUtilsTest, CodeSignAttrUtilsTest_0007, TestSize.Level0)
+{
+    EXPECT_EQ(SetXpmOwnerId(PROCESS_OWNERID_APP, "test"), CS_SUCCESS);
+    // boundary: last valid id type
+    EXPECT_EQ(SetXpmOwnerId(PROCESS_OWNERID_ENT_RESIGN, "test"), CS_SUCCESS);
+    // null or empty owner id is accepted
+    EXPECT_EQ(SetXpmOwnerId(PROCESS_OWNERID_APP, nullptr), CS_SUCCESS);
+    EXPECT_EQ(SetXpmOwnerId(PROCESS_OWNERID_APP, ""), CS_SUCCESS);
+}
+
+/**
+ * @tc.name: CodeSignAttrUtilsTest_0008
+ * @tc.desc: test SetXpmOwnerId with invalid params should fail
+ * @tc.type: Func
+ * @tc.require: IAHWOP
+ */
+HWTEST_F(CodeSignAttrUtilsTest, CodeSignAttrUtilsTest_0008, TestSize.Level0)
+{
+    // invalid ownerid type
+    EXPECT_EQ(SetXpmOwnerId(PROCESS_OWNERID_MAX, "test"), CS_ERR_PARAM_INVALID);
+    // invalid ownerid value
+    char ownerid[MAX_OWNERID_LEN + 1] = { 0 };
+    (void)memset_s(ownerid, MAX_OWNERID_LEN + 1, 'a', MAX_OWNERID_LEN + 1);
+    EXPECT_EQ(SetXpmOwnerId(PROCESS_OWNERID_APP, ownerid), CS_ERR_MEMORY);
+}
 }
 }
 }
